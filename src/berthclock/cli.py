@@ -7,6 +7,11 @@ from .reefer_tickets.service import import_reefer_tickets
 from .berth_ledger.export import export_dispute_docket_csv
 from .berth_ledger.service import demurrage_register_history, sign_dispute_docket
 from .berth_ledger.storage import DemurrageRegister
+from .variance_review.export import export_variance_worksheet_csv
+from .variance_review.register import (
+    read_variance_release, sign_variance_worksheet, variance_register_history, variance_register_version,
+)
+from .variance_review.storage import VarianceRegister
 from .settings import DEFAULT_BUDGET, TITLE
 from .workflow import DisputeDocketDesk
 
@@ -32,6 +37,16 @@ def build_parser():
     issue.add_argument('--expect', type=int, required=True)
     issue.add_argument('--document', required=True)
     issue.add_argument('--operator', required=True)
+    variance = commands.add_parser('variance', help='生成滞期差异复核底稿')
+    variance.add_argument('--export', type=Path)
+    variance.add_argument('--summary', dest='compact', action='store_true')
+    variance_sign = commands.add_parser('variance-publish', help='签发滞期差异复核底稿')
+    variance_sign.add_argument('--expect', type=int, required=True)
+    variance_sign.add_argument('--document', required=True)
+    variance_sign.add_argument('--operator', required=True)
+    commands.add_parser('variance-history', help='查看差异底稿签发历史')
+    variance_read = commands.add_parser('variance-release', help='读取指定版本的差异底稿')
+    variance_read.add_argument('version', type=int)
     return parser
 
 
@@ -43,6 +58,20 @@ def present_plan(dispute_docket_desk, args):
         return {'document': data['document'], 'model': data['model'], 'audit': data['plan']['audit'],
                 'backcheck': data['backcheck']['overall'], 'metric': data['backcheck']['metric']}
     return data
+
+
+def present_variance(dispute_docket_desk, args):
+    preview = dispute_docket_desk.preview_variance_worksheet()
+    if args.export:
+        args.export.write_text(export_variance_worksheet_csv(preview['worksheet']), encoding='utf-8')
+    if args.compact:
+        return {
+            'document': preview['document'], 'freeze': preview['freeze'],
+            'totals': preview['worksheet']['totals'],
+            'bill_intake': {key: preview['bill_intake'][key] for key in ('accepted', 'quarantined', 'rejected', 'retries')},
+            'backcheck_usable': preview['worksheet']['backcheck_usable'],
+        }
+    return preview
 
 
 def run(args):
@@ -64,6 +93,20 @@ def run(args):
         return result
     if args.task == 'plan':
         return present_plan(dispute_docket_desk, args)
+    if args.task == 'variance':
+        return present_variance(dispute_docket_desk, args)
+    if args.task == 'variance-publish':
+        register = VarianceRegister(args.state)
+        return sign_variance_worksheet(register, dispute_docket_desk.variance_worksheet(),
+                                       args.document, args.expect, args.operator)
+    if args.task == 'variance-history':
+        return {'version': variance_register_version(VarianceRegister(args.state)),
+                'items': variance_register_history(VarianceRegister(args.state))}
+    if args.task == 'variance-release':
+        result = read_variance_release(VarianceRegister(args.state), args.version)
+        if result is None:
+            raise ValueError('unknown_variance_release')
+        return result
     return sign_dispute_docket(DemurrageRegister(args.state), dispute_docket_desk.dispute_docket(args.budget), args.document, args.expect, args.operator)
 
 

@@ -11,6 +11,7 @@ from .demurrage_replay.service import replay_dispute_docket, review_berth_assess
 from .dispute_queue.contracts import DisputeDocketCapacity
 from .dispute_queue.service import prepare_dispute_docket, propose_dispute_docket_line
 from .reefer_cases.service import compare, districts, dispute_docket_physical_readout, balance_dispute_docket
+from .variance_review.service import build_variance_worksheet, load_demurrage_bills
 from .berth_ledger.export import digest
 from .settings import AREA_LIMIT, CHANNELS, CHANNEL_LIMITS, DEFAULT_BUDGET, SIGNALS, TARGET_NAME
 from .settings import EVALUATION_END, FREEZE, VALIDATION_START, EMBARGO_HOURS, MODEL_LABEL, CAPACITY_LABEL
@@ -20,8 +21,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class DisputeDocketDesk:
     def __init__(self, records=ROOT / 'sample_data', reefer_revision_window=None):
+        self._records_path = Path(records)
         self.reefer_revision_window = reefer_revision_window or ReeferRevisionWindow(VALIDATION_START, EVALUATION_END, FREEZE, EMBARGO_HOURS)
-        self.reefer_ticket_intake, gate_release_slips, self.gate_release_slip_rejections = load_reefer_ticket_packet(records)
+        self.reefer_ticket_intake, gate_release_slips, self.gate_release_slip_rejections = load_reefer_ticket_packet(self._records_path)
         self.reefer_ticket_population = reconstruct_reefer_ticket_history(self.reefer_ticket_intake.records, gate_release_slips, self.reefer_revision_window)
         self.berth_assessment_model = fit(self.reefer_ticket_population.berth_assessment_training)
         self.double_sign_review_report = replay_dispute_docket(self.berth_assessment_model, self.reefer_ticket_population.double_sign_review_holdout)
@@ -105,3 +107,26 @@ class DisputeDocketDesk:
         from .dispute_queue.service import scenario
         dispute_docket_candidates = [propose_dispute_docket_line(row, self.forecasts[key], self.reefer_revision_window.reefer_revision_frozen_at) for key, row in self.active_reefer_tickets.items()]
         return scenario(dispute_docket_candidates, self.dispute_docket_capacity(before), self.dispute_docket_capacity(after))
+
+    @lru_cache(maxsize=4)
+    def variance_bill_intake(self):
+        """装载滞期账单，迟到回执样本在此隔离，不进入训练与回验。"""
+        return load_demurrage_bills(self._records_path, self.reefer_revision_window.reefer_revision_frozen_at)
+
+    def variance_worksheet(self):
+        """同一冻结窗内构建差异复核底稿；重复调用必须得到逐票一致的结论。"""
+        intake, source_file, source_sha = self.variance_bill_intake()
+        return build_variance_worksheet(self, intake, source_file, source_sha).serialize()
+
+    def preview_variance_worksheet(self):
+        worksheet = self.variance_worksheet()
+        intake = self.variance_bill_intake()[0]
+        return {
+            'worksheet': worksheet, 'document': digest(worksheet),
+            'freeze': self.reefer_revision_window.reefer_revision_frozen_at.isoformat(),
+            'bill_intake': {
+                **intake.counts(),
+                'rejected': [item.present() for item in intake.rejected],
+                'quarantined': worksheet['quarantined'],
+            },
+        }

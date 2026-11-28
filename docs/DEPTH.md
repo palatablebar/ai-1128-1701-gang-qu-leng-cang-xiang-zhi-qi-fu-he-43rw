@@ -14,6 +14,7 @@
 | M6 | 工位和容量分派 | dispute_queue | `src/berthclock/dispute_queue/service.py` `src/berthclock/dispute_queue/contracts.py` | `tests/test_dispute_queue.py` |
 | M7 | 渠道会计和历史效果回放 | reefer_cases | `src/berthclock/reefer_cases/service.py` `src/berthclock/reefer_cases/contracts.py` | `tests/test_reefer_cases.py` |
 | M8 | 签发事务、重试与归档 | berth_ledger | `src/berthclock/berth_ledger/service.py` `src/berthclock/berth_ledger/contracts.py` | `tests/test_berth_ledger.py` |
+| M9 | 滞期差异复核底稿与签发 | variance_review | `src/berthclock/variance_review/service.py` `src/berthclock/variance_review/register.py` | `tests/test_variance_review.py` `tests/test_variance_http.py` |
 
 ## 边界复核
 

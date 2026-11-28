@@ -10,6 +10,11 @@ from .berth_ledger.contracts import PublishError, StalePlan
 from .berth_ledger.export import export_dispute_docket_csv
 from .berth_ledger.service import compare_demurrage_register_entries, active_reefer_tickets, summarize_demurrage_register, demurrage_register_history, sign_dispute_docket, read_demurrage_register
 from .berth_ledger.storage import DemurrageRegister
+from .variance_review.export import export_variance_worksheet_csv
+from .variance_review.register import (
+    read_variance_release, sign_variance_worksheet, variance_register_history, variance_register_version,
+)
+from .variance_review.storage import VarianceRegister
 from .settings import DEFAULT_BUDGET, TITLE
 from .workflow import DisputeDocketDesk
 
@@ -26,9 +31,16 @@ class PublishRequest(BaseModel):
     operator: str = Field(min_length=1, max_length=40)
 
 
-def create_app(dispute_docket_desk=None, demurrage_register=None):
+class VariancePublishRequest(BaseModel):
+    expected_version: StrictInt = Field(ge=0)
+    document: str = Field(pattern=r'^[0-9a-f]{64}$')
+    operator: str = Field(min_length=1, max_length=40)
+
+
+def create_app(dispute_docket_desk=None, demurrage_register=None, variance_register=None):
     dispute_docket_desk = dispute_docket_desk if dispute_docket_desk is not None else DisputeDocketDesk()
     demurrage_register = demurrage_register if demurrage_register is not None else DemurrageRegister(Path(os.environ.get('APP_STATE', '.state')) / 'registrar.sqlite3')
+    variance_register = variance_register if variance_register is not None else VarianceRegister(Path(os.environ.get('APP_STATE', '.state')) / 'registrar.sqlite3')
     app = FastAPI(title=TITLE, version='1.0.0', description='样例训练、业务裁决与签发登记')
 
 
@@ -185,5 +197,38 @@ def create_app(dispute_docket_desk=None, demurrage_register=None):
             raise HTTPException(409, str(exc)) from exc
         except PublishError as exc:
             raise HTTPException(422, str(exc)) from exc
+
+    @app.get('/api/variance')
+    def variance_worksheet():
+        preview = dispute_docket_desk.preview_variance_worksheet()
+        return {**preview, 'version': variance_register_version(variance_register)}
+
+    @app.get('/api/variance.csv')
+    def variance_csv():
+        worksheet = dispute_docket_desk.variance_worksheet()
+        return Response(export_variance_worksheet_csv(worksheet), media_type='text/csv; charset=utf-8', headers={
+            'Content-Disposition': 'attachment; filename="variance-worksheet.csv"', 'Cache-Control': 'no-store',
+        })
+
+    @app.post('/api/variance/releases')
+    def variance_publish(request: VariancePublishRequest):
+        try:
+            return sign_variance_worksheet(variance_register, dispute_docket_desk.variance_worksheet(),
+                                           request.document, request.expected_version, request.operator)
+        except StalePlan as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except PublishError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get('/api/variance/releases')
+    def variance_releases(limit: int = Query(30, ge=1, le=100)):
+        return {'version': variance_register_version(variance_register), 'items': variance_register_history(variance_register, limit)}
+
+    @app.get('/api/variance/releases/{version}')
+    def variance_release(version: int):
+        data = read_variance_release(variance_register, version)
+        if data is None:
+            raise HTTPException(404, '未找到差异底稿签发版本')
+        return data
 
     return app
